@@ -5,6 +5,8 @@ from datetime import date
 from functools import lru_cache
 import re
 
+from app.config import DEFAULT_SCORING_CONFIG, ScoringConfig
+
 
 TOKEN_RE = re.compile(r"[A-Z0-9]+")
 
@@ -253,6 +255,7 @@ def predict_relevance(
     current_date: date,
     prior_description: str,
     prior_date: date,
+    config: ScoringConfig = DEFAULT_SCORING_CONFIG,
 ) -> bool:
     current = parse_study_description(current_description)
     prior = parse_study_description(prior_description)
@@ -275,29 +278,29 @@ def predict_relevance(
     score = 0.0
 
     if current.modality and current.modality == prior.modality:
-        score += 2.0
+        score += config.same_modality_bonus
     elif {current.modality, prior.modality} <= {"CT", "MR"} and current.modality and prior.modality:
-        score += 0.25
+        score += config.ct_mr_cross_modality_bonus
 
     anatomy_overlap = current.anatomy.intersection(prior.anatomy)
     if anatomy_overlap:
-        score += 2.5
+        score += config.anatomy_overlap_bonus
     elif current.anatomy and prior.anatomy:
-        score -= 3.0
+        score -= config.anatomy_mismatch_penalty
 
     token_overlap = _token_overlap_score(current.tokens, prior.tokens)
-    score += token_overlap * 3.0
+    score += token_overlap * config.token_overlap_multiplier
 
     same_family_cross_modality = (
         current.modality != prior.modality
         and {current.modality, prior.modality} <= {"CT", "MR"}
         and bool(anatomy_overlap)
     )
-    if same_family_cross_modality and token_overlap < 0.5:
-        score -= 1.0
+    if same_family_cross_modality and token_overlap < config.weak_cross_modality_overlap_threshold:
+        score -= config.weak_cross_modality_penalty
 
     if current.contrast_state and prior.contrast_state and current.contrast_state == prior.contrast_state:
-        score += 0.25
+        score += config.same_contrast_bonus
 
     same_unilateral_family = (
         bool(current.anatomy.intersection({"BREAST", "MSK"}))
@@ -307,23 +310,23 @@ def predict_relevance(
         current_sides = current.laterality - {"BILATERAL"}
         prior_sides = prior.laterality - {"BILATERAL"}
         if current_sides and prior_sides and current_sides != prior_sides:
-            score -= 4.0
+            score -= config.unilateral_mismatch_penalty
         elif "BILATERAL" in current.laterality or "BILATERAL" in prior.laterality:
-            score += 0.5
+            score += config.bilateral_bonus
 
     age_days = _days_between(current_date, prior_date)
     if age_days <= 365:
-        score += 1.0
+        score += config.recency_1y_bonus
     elif age_days <= 3 * 365:
-        score += 0.5
-    elif age_days > 8 * 365:
-        score -= 0.25
+        score += config.recency_3y_bonus
+    elif age_days > config.staleness_threshold_days:
+        score -= config.staleness_penalty
 
     if current.modality == "NM" and prior.modality in {"CT", "MR", "XR"} and not anatomy_overlap:
-        score -= 2.0
+        score -= config.nm_cross_modality_penalty
 
-    if token_overlap < 0.2 and not anatomy_overlap and current.modality != prior.modality:
-        score -= 1.0
+    if token_overlap < config.low_overlap_threshold and not anatomy_overlap and current.modality != prior.modality:
+        score -= config.low_overlap_cross_modality_penalty
 
     if "SPINE" in current.anatomy and "SPINE" in prior.anatomy:
         current_spine_regions = {
@@ -333,7 +336,7 @@ def predict_relevance(
             name for name, region_tokens in SPINE_REGION_TOKENS.items() if prior.tokens.intersection(region_tokens)
         }
         if current_spine_regions and prior_spine_regions and current_spine_regions.isdisjoint(prior_spine_regions):
-            score -= 2.0
+            score -= config.spine_subregion_mismatch_penalty
 
     breast_cross_modality = (
         "BREAST" in current.anatomy
@@ -341,17 +344,17 @@ def predict_relevance(
         and current.modality != prior.modality
     )
     if breast_cross_modality:
-        score += 1.0
+        score += config.breast_cross_modality_bonus
 
     cardiac_chest_link = (
         bool(current.anatomy.intersection({"CARDIAC", "CHEST"}))
         and bool(prior.anatomy.intersection({"CARDIAC", "CHEST"}))
     )
     if cardiac_chest_link:
-        score += 1.25
+        score += config.cardiac_chest_bonus
 
-    threshold = 3.0
+    threshold = config.default_threshold
     if same_family_cross_modality:
-        threshold = 3.5
+        threshold = config.ct_mr_cross_modality_threshold
 
     return score >= threshold

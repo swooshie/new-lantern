@@ -19,6 +19,26 @@ INCLUDE_PATHS = [
     "experiments.md",
 ]
 
+EXCLUDED_DIR_NAMES = {
+    "__pycache__",
+    ".pytest_cache",
+    ".venv",
+    "submission",
+}
+
+EXCLUDED_SUFFIXES = {
+    ".pyc",
+    ".pyo",
+}
+
+
+def should_include(path: Path) -> bool:
+    if any(part in EXCLUDED_DIR_NAMES for part in path.parts):
+        return False
+    if path.suffix in EXCLUDED_SUFFIXES:
+        return False
+    return True
+
 
 def main() -> None:
     OUTPUT_DIR.mkdir(exist_ok=True)
@@ -27,9 +47,9 @@ def main() -> None:
             path = ROOT / relative
             if path.is_dir():
                 for child in path.rglob("*"):
-                    if child.is_file():
+                    if child.is_file() and should_include(child.relative_to(ROOT)):
                         archive.write(child, child.relative_to(ROOT))
-            elif path.is_file():
+            elif path.is_file() and should_include(path.relative_to(ROOT)):
                 archive.write(path, path.relative_to(ROOT))
     print(ZIP_PATH)
 
